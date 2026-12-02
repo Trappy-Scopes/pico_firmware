@@ -1,27 +1,33 @@
 ## 4ch_drv8833_pumpctrl
 ##
 ## Four peristaltic pumps on two Adafruit DRV8833 breakouts, plus a DFRobot
-## DFR0523 on GP1. Same stack and same host API as 8ch_drv8833_pumpctrl.py,
+## DFR0523 on GP22. Same stack and same host API as 8ch_drv8833_pumpctrl.py,
 ## on a smaller board with a completely different pin map.
 ##
 ##   pump1, pump2  -- board1  (left header, GP2-GP7)
 ##   pump3, pump4  -- board2  (left header, GP10-GP14)
-##   pump5         -- DFR0523 on GP1
+##   pump5         -- DFR0523 on GP22
 ##
 ## These are ORDINARY peristaltic pumps: fast mode and pulsed slow mode. No
 ## cleaning mode, no deep clean, no interlocks.
 ##
-## PIN MAP -- everything is on the LEFT header; the right header is unused.
+## PIN MAP -- the two DRV8833 boards sit on the LEFT header, the DFR0523 and
+## the buzzer on the RIGHT, where there is room and spare ground pins.
 ##
 ##   board1  AIN1 GP2  1A   AIN2 GP3  1B   BIN1 GP5  2B   BIN2 GP4  2A
 ##   board2  AIN1 GP10 5A   AIN2 GP11 5B   BIN1 GP13 6B   BIN2 GP12 6A
-##   nSLEEP  board1 GP7, board2 GP14      buzzer GP15      DFR0523 GP1
+##   nSLEEP  board1 GP7 (pin 10), board2 GP14 (pin 19)
+##   DFR0523 D  GP22 (pin 29), GND on pin 28 right below it
+##   buzzer     GP16 (pin 21), bottom of the right header
 ##
 ## Four motors take PWM slices 1, 2, 5 and 6, so slices 0, 3, 4 and 7 are free
-## -- unlike the 8-channel board, which has none. The DFR0523 on GP1 lands on
-## slice 0B and could therefore use hardware PWM; make_dfr_pump() still defaults
-## to PIO so both rigs run one code path. Pass use_pio=False for the slice
-## version if a state machine is ever needed elsewhere.
+## -- unlike the 8-channel board, which has none. GP22 was chosen over the
+## 8-channel board's GP28 precisely for this: GP28 is slice 6A, which board2's
+## BIN2 (GP12) already owns, whereas GP22 is slice 3A and free. So the DFR0523
+## can use hardware PWM here. make_dfr_pump() still defaults to PIO so all three
+## rigs run one code path; pass use_pio=False for the slice version.
+##
+## GP26, GP27 and GP28 are left untouched, so all three ADC inputs stay free.
 ##
 ## nSLEEP must be HIGH for a DRV8833 to leave sleep. DRV8833.__init__ drives
 ## GP7 and GP14 high at init. A floating nSLEEP is an undefined input, not an
@@ -37,12 +43,12 @@ from pico_firmware.actuators.peristaltic import PeristalticPump, PumpSet, _read_
 from pico_firmware.actuators.dfrpump import make_dfr_pump
 from pico_firmware.actuators.dumbbeacon import DumbBeacon
 
-pins = {"buzzer": 15,
+pins = {"buzzer": 16,
 		"board1": {"ain1":  2, "ain2":  3, "bin1":  5, "bin2":  4, "slp":  7},
 		"board2": {"ain1": 10, "ain2": 11, "bin1": 13, "bin2": 12, "slp": 14}}
 
 ## DFR0523 aeration pump. Set DFR_PIN to None to leave it out.
-DFR_PIN = 1
+DFR_PIN = 22
 DFR_SM_ID = 0              ## PIO state machine. DumbBeacon uses none, so 0 is free.
 
 ## Operating envelope for the four DRV8833 pumps -- edit here for a different
