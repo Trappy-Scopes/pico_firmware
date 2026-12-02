@@ -1,0 +1,288 @@
+## 8ch_drv8833_pumpctrl
+##
+## Eight peristaltic pumps on four Adafruit DRV8833 breakouts, plus a DFRobot
+## DFR0523 on its own PIO-driven PPM line.
+##
+## Supersedes 4ch_drv8833_cleanpump_perfusion.py (boards 1 and 2 keep that
+## file's exact wiring) and the 8ch_drv6833_pumpctrl_proto.py stub. These are
+## ORDINARY peristaltic pumps: fast mode and pulsed slow mode, same as the
+## Kitronik rig. No cleaning mode, no deep clean, no interlocks.
+##
+##   pump1, pump2  -- board1  (left header, GP6-GP10)
+##   pump3, pump4  -- board2  (left header, GP11-GP15)
+##   pump5, pump6  -- board3  (right header, near USB)
+##   pump7, pump8  -- board4  (right header, below board3)
+##   pump9         -- DFR0523 on GP28, PIO PPM
+##
+## PIN BUDGET -- read before changing anything here.
+##
+## Each DCMotor opens two PWM objects, so eight motors consume all 16 RP2040
+## PWM channels (8 slices x 2). There is no spare:
+##
+##   board1  AIN1 GP6  3A   AIN2 GP7  3B   BIN1 GP9  4B   BIN2 GP8  4A
+##   board2  AIN1 GP12 6A   AIN2 GP13 6B   BIN1 GP15 7B   BIN2 GP14 7A
+##   board3  AIN1 GP27 5B   AIN2 GP26 5A   BIN1 GP20 2A   BIN2 GP21 2B
+##   board4  AIN1 GP19 1B   AIN2 GP18 1A   BIN1 GP16 0A   BIN2 GP17 0B
+##
+## Consequences, all deliberate:
+##  - The buzzer moved off GP26 to GP4. GP26 is the only pin on the right header
+##    that reaches slice 5A, so the eighth motor channel needs it. The buzzer is
+##    plain GPIO and costs no slice, so it goes anywhere.
+##  - Every board has its own nSLEEP: GP10, GP11, GP5, GP22. None carries PWM,
+##    so their slice collisions (GP5 with GP21, GP22 with GP6) are irrelevant --
+##    they are plain Pin(OUT), driven high at init. GP5 is on the LEFT header
+##    (pin 7) while board3 sits on the right, so that one is a long jumper.
+##  - GP28 is the last pin left and also cannot carry PWM (collides with GP12,
+##    6A), hence the PIO driver rather than machine.PWM for the DFR0523.
+##  - ADC0, ADC1 and ADC2 are all gone.
+##
+## main.py was checked on 28 Nov 2026: the hardcoded `# cid : 3` block that used
+## to build motor1/motor2 on GP2/3 and GP6/7 is gone, so nothing contends for
+## board1's A channel. main.py falls through to execfile() on circuits/<cid>.py,
+## which is how this file gets run.
+
+from pico_firmware.controllers.adafruit_drv8633 import DRV6833
+from pico_firmware.actuators.peristaltic import PeristalticPump, PumpSet, _read_state_file
+from pico_firmware.actuators.dfrpump import make_dfr_pump
+from pico_firmware.actuators.dumbbeacon import DumbBeacon
+
+pins = {"buzzer": 4,
+		"board1": {"ain1":  6, "ain2":  7, "bin1":  9, "bin2":  8, "slp": 10},
+		"board2": {"ain1": 12, "ain2": 13, "bin1": 15, "bin2": 14, "slp": 11},
+		"board3": {"ain1": 27, "ain2": 26, "bin1": 20, "bin2": 21, "slp":  5},
+		"board4": {"ain1": 19, "ain2": 18, "bin1": 16, "bin2": 17, "slp": 22}}
+
+## DFR0523 aeration pump. Set DFR_PIN to None to leave it out.
+DFR_PIN = 28
+DFR_SM_ID = 0              ## PIO state machine. DumbBeacon uses none, so 0 is free.
+
+## Operating envelope for the eight DRV8833 pumps -- edit here for a different
+## default, or call the set_* functions at runtime. The DFR0523 carries its own
+## envelope in actuators/dfrpump.py, because both rigs share it.
+FAST_SPEED = 0.12          ## fast mode, continuous. The rig's working rate.
+SLOW_MIN   = 0.03          ## slowest the pulse mode may run
+SLOW_MAX   = 0.20          ## fastest the pulse mode may run
+PULSE_ON_S = 5             ## seconds running per cycle
+PULSE_PERIOD_S = 60        ## one pulse per minute -> 5 s on / 55 s off
+PULSE_OFF_S = PULSE_PERIOD_S - PULSE_ON_S
+SLOW_START = 0.083         ## pulse-mode speed on a fresh boot. A board with a
+                           ## saved pumpstate.txt restores its own speed instead.
+
+## No stiction kick on these heads, deliberately: a burst at the top of every
+## dosing cycle is a pressure transient into the chip, which is the thing that
+## breaks. PWM stays at DCMotor's 10 Hz -- raising it made low duty worse.
+KICK_SPEED = 0.0
+KICK_MS = 0
+
+## ---------------------------------------------------------------------------
+## PATCH -- 1 Dec 2026.  TEMPORARY.  Remove once the wiring is redone.
+##
+## board3 AIN1 (GP27) is dead, and both of board4's A inputs are dead. Old wire,
+## cold joints. Rather than lose two pumps, both A-channel heads were moved onto
+## their own board's B terminals:
+##
+##     pump5 head -> board3 B  (shares the bridge with pump6)
+##     pump7 head -> board4 B  (shares the bridge with pump8)
+##
+## Two heads on one H-bridge cannot be driven separately, so pump numbers 5 and
+## 7 are ALIASES for 6 and 8. See PUMP_ROUTE below and pumpset.routes().
+##
+## WATCH THE CURRENT. One DRV8833 channel now carries two heads. At the working
+## rate (0.12) that is fine; driving either pair near 1.0 could trip the
+## bridge's overcurrent, and the board latches until it is power-cycled.
+PUMP_ROUTE = {5: 6, 7: 8}       ## {} once the A channels are repaired
+## ---------------------------------------------------------------------------
+
+
+## main.py runs on every connect, so this file is re-executed often. Retire the
+## previous build's timers and PIO state machine first, or two cycle machines
+## fight over one motor and StateMachine(0, ...) is claimed twice. PWM outputs
+## are untouched, so a perfusion does not stutter through a rebuild.
+try:
+	pumpset.deinit()
+except NameError:
+	pass
+
+## NameError on a cold boot; AttributeError when the previous exec left pump9 as
+## None because the DFR0523 failed to start. Both mean "nothing to retire".
+try:
+	pump9.motor.deinit()
+except (NameError, AttributeError):
+	pass
+except Exception as e:
+	print("8ch: DFR0523 deinit failed -- {}".format(e))
+
+_saved = _read_state_file()
+
+buzzer = DumbBeacon(pins["buzzer"])
+
+
+def _board(key):
+	p = pins[key]
+	return DRV6833(p["ain1"], p["ain2"], p["bin1"], p["bin2"], p["slp"])
+
+
+## Boards and motors stay local. They are never bound at module level: they live
+## as pump.motor, which keeps them out of Handshake.obj_list() so the host sees
+## pumps rather than half-owned H-bridges and nobody can drive a motor behind
+## its pump's back and desync pump.state(). Still reachable for bench work as
+## pump1.motor.fwd(0.9) / pump1.motor.release().
+_board1 = _board("board1")
+_board2 = _board("board2")
+_board3 = _board("board3")
+_board4 = _board("board4")
+
+_motors = {1: _board1.motors[0], 2: _board1.motors[1],
+			3: _board2.motors[0], 4: _board2.motors[1],
+			5: _board3.motors[0], 6: _board3.motors[1],
+			7: _board4.motors[0], 8: _board4.motors[1]}
+
+
+def _build(n):
+	pump = PeristalticPump(_motors[n], name="pump{}".format(n),
+							fast_speed=FAST_SPEED,
+							slow_min=SLOW_MIN, slow_max=SLOW_MAX,
+							pulse_on_s=PULSE_ON_S, pulse_off_s=PULSE_OFF_S,
+							slow_speed=SLOW_START,
+							restore=_saved.get(n))
+	if KICK_SPEED:
+		pump.set_kick(KICK_SPEED, KICK_MS)
+	return pump
+
+
+## Only the channels that are physically driven get a pump. Under the patch the
+## two dead A channels are skipped: their DCMotor objects still exist inside the
+## DRV6833 and their pins are configured, they are simply never commanded.
+## Reach them for repair testing as _motors[5] / _motors[7].
+_pumps = {}
+for _n in sorted(_motors):
+	if _n not in PUMP_ROUTE:
+		_pumps[_n] = _build(_n)
+
+## Aliasing at the dict is what routes every verb at once -- command(), state(),
+## stop_all() and the keypad all resolve through pumpset.get(n).
+for _src, _dst in PUMP_ROUTE.items():
+	_pumps[_src] = _pumps[_dst]
+
+pump1 = _pumps[1]
+pump2 = _pumps[2]
+pump3 = _pumps[3]
+pump4 = _pumps[4]
+pump5 = _pumps[5]
+pump6 = _pumps[6]
+pump7 = _pumps[7]
+pump8 = _pumps[8]
+
+## The DFR0523 is built by actuators/dfrpump.py, the same call the Kitronik rig
+## makes, so both rigs run one definition and one envelope. Wrapped so a wiring
+## or PIO problem cannot stop the eight DRV8833 pumps from coming up.
+pump9 = None
+if DFR_PIN is not None:
+	try:
+		pump9 = make_dfr_pump(DFR_PIN, n=9, sm_id=DFR_SM_ID,
+								restore=_saved.get(9))
+		_pumps[9] = pump9
+	except Exception as e:
+		pump9 = None
+		print("8ch: DFR0523 on GP{} not started -- {}".format(DFR_PIN, e))
+
+pumpset = PumpSet(_pumps)
+
+
+## Host-facing helpers --------------------------------------------------------
+def command(line):
+	"""Apply one keypad wire line, e.g. command("PUMP 1 POWER ON")."""
+	return pumpset.command(line)
+
+
+def commands(lines):
+	"""Apply a list of keypad wire lines."""
+	return pumpset.commands(lines)
+
+
+def state():
+	"""State of every pump number, keyed by pump number.
+
+	Aliased numbers report the same dict, because they are the same pump.
+	"""
+	return pumpset.state()
+
+
+def stop():
+	"""Safe-state every pump."""
+	pumpset.stop_all()
+	return state()
+
+
+def routes():
+	"""Which pump numbers are aliases, and onto what.
+
+	{} means every channel is independent. {5: 6, 7: 8} means commands to 5 are
+	commands to 6, and 5 and 6 are two heads on one bridge. The host reads this
+	to decide what it may schedule independently -- see pumps() for the set of
+	numbers that are actually distinct.
+	"""
+	return dict(PUMP_ROUTE)
+
+
+def pumps():
+	"""Pump numbers that address a distinct channel, lowest alias first.
+
+	Under the current patch: [1, 2, 3, 4, 6, 8, 9]. Iterate this, not range(1, 10).
+	"""
+	return sorted(n for n in _pumps if n not in PUMP_ROUTE)
+
+
+def heads(n):
+	"""Pump numbers whose physical head moves when pump `n` is commanded."""
+	target = PUMP_ROUTE.get(n, n)
+	return sorted([m for m in _pumps
+					if PUMP_ROUTE.get(m, m) == target])
+
+
+def set_fast_speed(speed):
+	"""Fast-mode speed for every DRV8833 pump, 0.0 - 1.0."""
+	return pumpset.set_fast_speed(speed)
+
+
+def set_slow_limits(low, high):
+	"""Pulse-mode speed band for every pump."""
+	return pumpset.set_slow_limits(low, high)
+
+
+def set_pulse_duty(on_s, off_s):
+	"""Pulse duty cycle in seconds for every pump."""
+	return pumpset.set_pulse_duty(on_s, off_s)
+
+
+def beep(ms=35):
+	"""Blip the buzzer. Blocks for `ms` -- do not call it from a timer callback."""
+	try:
+		buzzer.tick(ms)
+		return True
+	except Exception:
+		return False
+
+
+def motor(n):
+	"""Escape hatch: the raw motor behind pump `n`, for bench debugging.
+
+	Anything done with it is invisible to the pump -- call pump.stop() after to
+	resynchronise. Note _motors[5] and _motors[7] are the DEAD A channels, not
+	the heads that pump5/pump7 currently drive.
+	"""
+	pump = pumpset.get(n)
+	return None if pump is None else pump.motor
+
+
+## End -> Indicate end of circuit creation
+print("8ch_drv8833_pumpctrl : {} channels, pumpset ready".format(len(pumps())))
+print("  fast {}  band {}-{}  start {}  duty {}s/{}s  no kick  pwm 10 Hz".format(
+		FAST_SPEED, SLOW_MIN, SLOW_MAX, SLOW_START, PULSE_ON_S, PULSE_OFF_S))
+print("  boards 1-4 on GP6-15 / GP16-21,26-27   nSLEEP 10,11,5,22   buzzer GP{}".format(
+		pins["buzzer"]))
+print("  dfr0523 {}".format(
+		"GP{} (PIO sm{})".format(DFR_PIN, DFR_SM_ID) if pump9 is not None else "absent"))
+if PUMP_ROUTE:
+	print("  PATCHED: {} -- two heads per bridge, A channels dead".format(
+			", ".join("pump{}->pump{}".format(a, b) for a, b in sorted(PUMP_ROUTE.items()))))

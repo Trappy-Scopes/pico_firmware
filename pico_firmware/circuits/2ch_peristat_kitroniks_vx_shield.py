@@ -30,7 +30,9 @@
 ## pins first and this circuit re-PWMs them.
 
 from pico_firmware.actuators.dcmotor import DCMotor
-from pico_firmware.actuators.dfr0523 import DFR0523
+from pico_firmware.actuators.dfrpump import (make_dfr_pump,
+			DFR_FAST_SPEED, DFR_SLOW_MIN, DFR_SLOW_MAX, DFR_SLOW_START,
+			DFR_KICK_SPEED, DFR_KICK_MS)
 from pico_firmware.actuators.peristaltic import PeristalticPump, PumpSet
 
 ## Kitronik Compact Motor Driver shield for Pico
@@ -53,21 +55,16 @@ PULSE_OFF_S = PULSE_PERIOD_S - PULSE_ON_S
 SLOW_START = 0.083         ## perfusion pulse-mode speed on a fresh boot (31% of the band).
                            ## A board with a saved pumpstate.txt restores its own speed instead.
 
-## pump3 (DFR0523, aeration) does not pulse: its "slow mode" runs continuously.
+## pump3 (DFR0523, aeration) does not pulse: its "slow mode" runs continuously,
+## and it is driven hard, deliberately. Its envelope now lives in
+## actuators/dfrpump.py, shared with the 8-channel DRV8833 rig -- see that file
+## for why the numbers are what they are (torque floor at ~0.5 unit speed).
 ##
-## It is driven HARD, and deliberately. The DFR0523 is a slow pump by design
-## (<=85 ml/min flat out), and its head needs real torque to turn against the
-## tube occlusion -- at low drive the motor hums and the rotor stays put, which
-## looks like a control fault but is simply not enough torque. There is no
-## reason to throttle a pump whose maximum is already the rate we want.
-## Halved after the pump head was replaced: the old figures were compensating
-## for a damaged head that stalled, and are far too fast with a sound one.
-P3_FAST_SPEED = 0.275
-P3_SLOW_MIN = 0.10
-P3_SLOW_MAX = 0.30
-P3_SLOW_START = 0.15       ## where the continuous rate sits on boot
-P3_KICK_SPEED = 0.4        ## break stiction at the start of every run
-P3_KICK_MS = 500
+## The P3_* constants that used to sit here were 0.275 / 0.10-0.30 / 0.15 under
+## a comment claiming they had been halved. They were closer to a quarter, and
+## they sat UNDER the torque floor: the pump was commanded on and delivering
+## nothing. Removed rather than corrected, so there is one set of numbers.
+## To override on this board only, pass the keywords to make_dfr_pump().
 
 
 ## trappyscopes runs main.py on every connect, so this file is re-executed
@@ -131,13 +128,11 @@ pump2 = PeristalticPump(_motor(2, "m2"),
 						restore=_saved.get(2))
 
 ## pump3: DFRobot DFR0523, continuous slow mode instead of a duty cycle.
-pump3 = PeristalticPump(DFR0523(pins["m3"]["ppm"]),
-						name="pump3",
-						fast_speed=P3_FAST_SPEED,
-						slow_min=P3_SLOW_MIN, slow_max=P3_SLOW_MAX,
-						continuous=True, slow_speed=P3_SLOW_START,
-						restore=_saved.get(3))
-pump3.set_kick(P3_KICK_SPEED, P3_KICK_MS)
+## Built by actuators/dfrpump.py -- the same call the 8-channel DRV8833 rig
+## makes, so one definition and one envelope serve both boards. The P3_* block
+## above is kept only as an override hook; the defaults now live in dfrpump.py
+## and are the 13 Aug values, which are above the head's torque floor.
+pump3 = make_dfr_pump(pins["m3"]["ppm"], n=3, restore=_saved.get(3))
 
 pumpset = PumpSet({1: pump1, 2: pump2, 3: pump3})
 
@@ -196,5 +191,5 @@ if _reverse:
 print("  pump1/2 kitronik : fast {}  slow {}-{}  duty {}s/{}s".format(
 		FAST_SPEED, SLOW_MIN, SLOW_MAX, PULSE_ON_S, PULSE_OFF_S))
 print("  pump3   dfr0523  : fast {}  slow {}-{} continuous @ {} kick {}/{}ms".format(
-		P3_FAST_SPEED, P3_SLOW_MIN, P3_SLOW_MAX, P3_SLOW_START,
-		P3_KICK_SPEED, P3_KICK_MS))
+		DFR_FAST_SPEED, DFR_SLOW_MIN, DFR_SLOW_MAX, DFR_SLOW_START,
+		DFR_KICK_SPEED, DFR_KICK_MS))
