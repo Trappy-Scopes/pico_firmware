@@ -41,7 +41,7 @@
 ## board1's A channel. main.py falls through to execfile() on circuits/<cid>.py,
 ## which is how this file gets run.
 
-from pico_firmware.controllers.adafruit_drv8633 import DRV6833
+from pico_firmware.controllers.adafruit_drv8833 import DRV8833
 from pico_firmware.actuators.peristaltic import PeristalticPump, PumpSet, _read_state_file
 from pico_firmware.actuators.dfrpump import make_dfr_pump
 from pico_firmware.actuators.dumbbeacon import DumbBeacon
@@ -119,7 +119,7 @@ buzzer = DumbBeacon(pins["buzzer"])
 
 def _board(key):
 	p = pins[key]
-	return DRV6833(p["ain1"], p["ain2"], p["bin1"], p["bin2"], p["slp"])
+	return DRV8833(p["ain1"], p["ain2"], p["bin1"], p["bin2"], p["slp"])
 
 
 ## Boards and motors stay local. They are never bound at module level: they live
@@ -152,7 +152,7 @@ def _build(n):
 
 ## Only the channels that are physically driven get a pump. Under the patch the
 ## two dead A channels are skipped: their DCMotor objects still exist inside the
-## DRV6833 and their pins are configured, they are simply never commanded.
+## DRV8833 and their pins are configured, they are simply never commanded.
 ## Reach them for repair testing as _motors[5] / _motors[7].
 _pumps = {}
 for _n in sorted(_motors):
