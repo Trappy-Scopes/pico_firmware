@@ -103,8 +103,8 @@ try:
 except NameError:
 	pass
 
-## NameError on a cold boot; AttributeError when the previous exec left pump9 as
-## None because the DFR0523 failed to start. Both mean "nothing to retire".
+## NameError on a cold boot. The DFR0523 holds a PIO state machine, so the
+## previous build must give it back before a new StateMachine(0, ...) is made.
 try:
 	pump9.motor.deinit()
 except (NameError, AttributeError):
@@ -114,12 +114,33 @@ except Exception as e:
 
 _saved = _read_state_file()
 
+## Per-board direction. A board whose tubing runs the other way lists those
+## pumps in its own board.py -- e.g. `pump_reverse = (1, 2)` -- and their
+## forward/reverse pins are swapped here (for the DFR0523, its PPM bands are
+## inverted instead). board.py lives only on that board, so other boards
+## running this circuit are unaffected, and it survives reboots: the pumps
+## always drive "forward", direction is not a runtime setting.
+try:
+	import board as _board_cfg
+	_reverse = tuple(getattr(_board_cfg, "pump_reverse", ()) or ())
+except ImportError:
+	_reverse = ()
+
+
 buzzer = DumbBeacon(pins["buzzer"])
 
 
-def _board(key):
+def _board(key, n_a, n_b):
+	"""One DRV8833. n_a / n_b are the pump numbers on its A and B channels, so
+	board.py's pump_reverse can swap that channel's pin pair."""
 	p = pins[key]
-	return DRV8833(p["ain1"], p["ain2"], p["bin1"], p["bin2"], p["slp"])
+	a1, a2 = p["ain1"], p["ain2"]
+	b1, b2 = p["bin1"], p["bin2"]
+	if n_a in _reverse:
+		a1, a2 = a2, a1
+	if n_b in _reverse:
+		b1, b2 = b2, b1
+	return DRV8833(a1, a2, b1, b2, p["slp"])
 
 
 ## Boards and motors stay local. They are never bound at module level: they live
@@ -127,10 +148,10 @@ def _board(key):
 ## pumps rather than half-owned H-bridges and nobody can drive a motor behind
 ## its pump's back and desync pump.state(). Still reachable for bench work as
 ## pump1.motor.fwd(0.9) / pump1.motor.release().
-_board1 = _board("board1")
-_board2 = _board("board2")
-_board3 = _board("board3")
-_board4 = _board("board4")
+_board1 = _board("board1", 1, 2)
+_board2 = _board("board2", 3, 4)
+_board3 = _board("board3", 5, 6)
+_board4 = _board("board4", 7, 8)
 
 _motors = {1: _board1.motors[0], 2: _board1.motors[1],
 			3: _board2.motors[0], 4: _board2.motors[1],
@@ -176,15 +197,13 @@ pump8 = _pumps[8]
 ## The DFR0523 is built by actuators/dfrpump.py, the same call the Kitronik rig
 ## makes, so both rigs run one definition and one envelope. Wrapped so a wiring
 ## or PIO problem cannot stop the eight DRV8833 pumps from coming up.
-pump9 = None
-if DFR_PIN is not None:
-	try:
-		pump9 = make_dfr_pump(DFR_PIN, n=9, sm_id=DFR_SM_ID,
-								restore=_saved.get(9))
-		_pumps[9] = pump9
-	except Exception as e:
-		pump9 = None
-		print("8ch: DFR0523 on GP{} not started -- {}".format(DFR_PIN, e))
+## Built unconditionally, whether or not a head is plugged into it. The driver
+## is one PPM output and draws nothing on its own, and keeping it means the pump
+## numbering never shifts between boots -- host code can count on pump9 being
+## the DFR0523 on every rig.
+pump9 = make_dfr_pump(DFR_PIN, n=9, sm_id=DFR_SM_ID,
+						invert=(9 in _reverse), restore=_saved.get(9))
+_pumps[9] = pump9
 
 pumpset = PumpSet(_pumps)
 
@@ -214,30 +233,39 @@ def stop():
 	return state()
 
 
+
 def routes():
 	"""Which pump numbers are aliases, and onto what.
 
-	{} means every channel is independent. {5: 6, 7: 8} means commands to 5 are
-	commands to 6, and 5 and 6 are two heads on one bridge. The host reads this
-	to decide what it may schedule independently -- see pumps() for the set of
-	numbers that are actually distinct.
+	{} means every channel is independent. A non-empty map means two heads
+	share one bridge -- see the 8-channel circuit's PUMP_ROUTE.
 	"""
 	return dict(PUMP_ROUTE)
 
 
 def pumps():
-	"""Pump numbers that address a distinct channel, lowest alias first.
-
-	Under the current patch: [1, 2, 3, 4, 6, 8, 9]. Iterate this, not range(1, 10).
-	"""
-	return sorted(n for n in _pumps if n not in PUMP_ROUTE)
+	"""Pump numbers that address a distinct channel. Iterate this, not range()."""
+	return sorted(n for n in pumpset.pumps if n not in PUMP_ROUTE)
 
 
 def heads(n):
 	"""Pump numbers whose physical head moves when pump `n` is commanded."""
 	target = PUMP_ROUTE.get(n, n)
-	return sorted([m for m in _pumps
-					if PUMP_ROUTE.get(m, m) == target])
+	return sorted([m for m in pumpset.pumps if PUMP_ROUTE.get(m, m) == target])
+
+
+def beep(ms=35):
+	"""Blip the board buzzer. False when the board has none.
+
+	Blocks for `ms` -- do not call it from a timer callback.
+	"""
+	if buzzer is None:
+		return False
+	try:
+		buzzer.tick(ms)
+		return True
+	except Exception:
+		return False
 
 
 def set_fast_speed(speed):
@@ -255,13 +283,6 @@ def set_pulse_duty(on_s, off_s):
 	return pumpset.set_pulse_duty(on_s, off_s)
 
 
-def beep(ms=35):
-	"""Blip the buzzer. Blocks for `ms` -- do not call it from a timer callback."""
-	try:
-		buzzer.tick(ms)
-		return True
-	except Exception:
-		return False
 
 
 def motor(n):
@@ -281,8 +302,9 @@ print("  fast {}  band {}-{}  start {}  duty {}s/{}s  no kick  pwm 10 Hz".format
 		FAST_SPEED, SLOW_MIN, SLOW_MAX, SLOW_START, PULSE_ON_S, PULSE_OFF_S))
 print("  boards 1-4 on GP6-15 / GP16-21,26-27   nSLEEP 10,11,5,22   buzzer GP{}".format(
 		pins["buzzer"]))
-print("  dfr0523 {}".format(
-		"GP{} (PIO sm{})".format(DFR_PIN, DFR_SM_ID) if pump9 is not None else "absent"))
+print("  dfr0523 GP{} (PIO sm{}) as pump{}".format(DFR_PIN, DFR_SM_ID, 9))
+if _reverse:
+	print("  reversed by board.py pump_reverse: {}".format(_reverse))
 if PUMP_ROUTE:
 	print("  PATCHED: {} -- two heads per bridge, A channels dead".format(
 			", ".join("pump{}->pump{}".format(a, b) for a, b in sorted(PUMP_ROUTE.items()))))

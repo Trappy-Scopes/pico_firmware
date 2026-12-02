@@ -44,6 +44,22 @@ pins = {"m1": {"fwd": 2, "rev": 3},
 		"m3": {"ppm": 1},
 		"potentiometer": 26}
 
+## DFR0523 aeration pump, pump3. Named here so all three rigs read the same.
+DFR_PIN = pins["m3"]["ppm"]
+DFR_SM_ID = 0              ## PIO state machine
+
+## This board has NO buzzer fitted -- the Kitronik shield covers the header and
+## none was wired. beep() returns False rather than raising, so host code that
+## blips on every keypress runs unchanged here. To add one, set BUZZER_PIN to a
+## free GPIO (GP4, GP5, GP8-GP22, GP27 and GP28 are all unused on this board)
+## and wire it to that pin and a GND.
+BUZZER_PIN = None
+
+## Every channel here is independently wired, so nothing is aliased. Kept so
+## host code can call routes() / pumps() against any rig unchanged -- see the
+## 8-channel circuit, where two heads share one bridge.
+PUMP_ROUTE = {}
+
 ## Operating envelope -- edit here for a different default, or call the
 ## set_* functions at runtime.
 FAST_SPEED = 0.5           ## fast mode, continuous
@@ -81,8 +97,21 @@ try:
 except NameError:
 	pass
 
+## NameError on a cold boot. The DFR0523 holds a PIO state machine, so the
+## previous build must give it back before a new StateMachine(0, ...) is made.
+try:
+	pump3.motor.deinit()
+except (NameError, AttributeError):
+	pass
+except Exception as e:
+	print("2ch: DFR0523 deinit failed -- {}".format(e))
+
 from pico_firmware.actuators.peristaltic import _read_state_file
 _saved = _read_state_file()
+
+
+from pico_firmware.actuators.dumbbeacon import DumbBeacon
+buzzer = None if BUZZER_PIN is None else DumbBeacon(BUZZER_PIN)
 
 
 ## Device initalization
@@ -132,7 +161,8 @@ pump2 = PeristalticPump(_motor(2, "m2"),
 ## makes, so one definition and one envelope serve both boards. The P3_* block
 ## above is kept only as an override hook; the defaults now live in dfrpump.py
 ## and are the 13 Aug values, which are above the head's torque floor.
-pump3 = make_dfr_pump(pins["m3"]["ppm"], n=3, restore=_saved.get(3))
+pump3 = make_dfr_pump(DFR_PIN, n=3, sm_id=DFR_SM_ID,
+						invert=(3 in _reverse), restore=_saved.get(3))
 
 pumpset = PumpSet({1: pump1, 2: pump2, 3: pump3})
 
@@ -157,6 +187,40 @@ def stop():
 	"""Safe-state both pumps."""
 	pumpset.stop_all()
 	return state()
+
+
+def routes():
+	"""Which pump numbers are aliases, and onto what.
+
+	{} means every channel is independent. A non-empty map means two heads
+	share one bridge -- see the 8-channel circuit's PUMP_ROUTE.
+	"""
+	return dict(PUMP_ROUTE)
+
+
+def pumps():
+	"""Pump numbers that address a distinct channel. Iterate this, not range()."""
+	return sorted(n for n in pumpset.pumps if n not in PUMP_ROUTE)
+
+
+def heads(n):
+	"""Pump numbers whose physical head moves when pump `n` is commanded."""
+	target = PUMP_ROUTE.get(n, n)
+	return sorted([m for m in pumpset.pumps if PUMP_ROUTE.get(m, m) == target])
+
+
+def beep(ms=35):
+	"""Blip the board buzzer. False when the board has none.
+
+	Blocks for `ms` -- do not call it from a timer callback.
+	"""
+	if buzzer is None:
+		return False
+	try:
+		buzzer.tick(ms)
+		return True
+	except Exception:
+		return False
 
 
 def set_fast_speed(speed):
@@ -190,6 +254,7 @@ if _reverse:
 	print("  reversed by board.py pump_reverse: {}".format(_reverse))
 print("  pump1/2 kitronik : fast {}  slow {}-{}  duty {}s/{}s".format(
 		FAST_SPEED, SLOW_MIN, SLOW_MAX, PULSE_ON_S, PULSE_OFF_S))
+print("  buzzer  : {}".format("GP{}".format(BUZZER_PIN) if buzzer else "not fitted"))
 print("  pump3   dfr0523  : fast {}  slow {}-{} continuous @ {} kick {}/{}ms".format(
 		DFR_FAST_SPEED, DFR_SLOW_MIN, DFR_SLOW_MAX, DFR_SLOW_START,
 		DFR_KICK_SPEED, DFR_KICK_MS))

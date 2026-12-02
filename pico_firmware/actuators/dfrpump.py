@@ -46,6 +46,7 @@ def make_dfr_driver(pin, sm_id=0, use_pio=True, **kw):
 
 
 def make_dfr_pump(pin, n=3, name=None, sm_id=0, use_pio=True, restore=None,
+					invert=False,
 					fast_speed=DFR_FAST_SPEED,
 					slow_min=DFR_SLOW_MIN, slow_max=DFR_SLOW_MAX,
 					slow_speed=DFR_SLOW_START,
@@ -55,8 +56,13 @@ def make_dfr_pump(pin, n=3, name=None, sm_id=0, use_pio=True, restore=None,
 
 	continuous=True by default: this head is meant to trickle, not to be
 	stop/start dosed, so its slow mode runs steadily instead of duty-cycling.
+
+	invert=True swaps the PPM forward and reverse bands, which is how
+	board.py's pump_reverse reaches a DFR0523 -- there are no two pins to
+	swap as there are on a DCMotor.
 	"""
-	pump = PeristalticPump(make_dfr_driver(pin, sm_id=sm_id, use_pio=use_pio),
+	pump = PeristalticPump(make_dfr_driver(pin, sm_id=sm_id, use_pio=use_pio,
+											invert=invert),
 							name=name or "pump{}".format(n),
 							fast_speed=fast_speed,
 							slow_min=slow_min, slow_max=slow_max,
