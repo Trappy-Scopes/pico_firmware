@@ -2,8 +2,8 @@
 ##
 ## Three peristaltic pumps driven by the Pimoroni RGB keypad through the host:
 ##   pump1, pump2 -- Kitronik Compact Motor Driver shield (GP2/3, GP6/7)
-##   pump3        -- DFRobot DFR0523, PPM on GP1, own 5-6 V supply
-##   board.py `pump_reverse = (1, 2)` reverses pump1/pump2 on that board only.
+##   airpump      -- DFRobot DFR0523 aerator, PPM on GP1, own 5-6 V supply
+##                   (pump number 3 in the set; the NAME is what host code uses)
 ##
 ##   FAST  mode : continuous run at fast_speed (default 0.5). All pumps.
 ##   PULSE mode : pump1/2 -- 5 s on / 55 s off, starting at 0.083, adjustable in
@@ -100,7 +100,7 @@ except NameError:
 ## NameError on a cold boot. The DFR0523 holds a PIO state machine, so the
 ## previous build must give it back before a new StateMachine(0, ...) is made.
 try:
-	pump3.motor.deinit()
+	airpump.motor.deinit()
 except (NameError, AttributeError):
 	pass
 except Exception as e:
@@ -121,22 +121,13 @@ buzzer = None if BUZZER_PIN is None else DumbBeacon(BUZZER_PIN)
 ## nobody can drive a motor behind its pump's back and desync pump.state().
 ## They are still reachable for debugging as an attribute chain:
 ##     pump1.motor.fwd(0.9)      pump1.motor.release()
-## Per-board direction. A board whose tubing runs the other way lists those
-## pumps in its own board.py -- e.g. `pump_reverse = (1, 2)` -- and their
-## forward/reverse pins are swapped here. board.py lives only on that board, so
-## other boards running this circuit are unaffected, and it survives reboots
-## (the pumps always drive "forward"; direction is not a runtime setting).
-try:
-	import board as _board
-	_reverse = tuple(getattr(_board, "pump_reverse", ()) or ())
-except ImportError:
-	_reverse = ()
+## Pump direction is a RUNTIME property on every rig -- set_reverse(n) below.
+## It used to be read from board.py at construction time, which meant a
+## reflash to change which way a head turned.
 
 
 def _motor(n, key):
 	fwd, rev = pins[key]["fwd"], pins[key]["rev"]
-	if n in _reverse:
-		fwd, rev = rev, fwd
 	return DCMotor(fwd, rev)
 
 
@@ -161,10 +152,10 @@ pump2 = PeristalticPump(_motor(2, "m2"),
 ## makes, so one definition and one envelope serve both boards. The P3_* block
 ## above is kept only as an override hook; the defaults now live in dfrpump.py
 ## and are the 13 Aug values, which are above the head's torque floor.
-pump3 = make_dfr_pump(DFR_PIN, n=3, sm_id=DFR_SM_ID,
-						invert=(3 in _reverse), restore=_saved.get(3))
+airpump = make_dfr_pump(DFR_PIN, n=3, sm_id=DFR_SM_ID,
+						restore=_saved.get(3))
 
-pumpset = PumpSet({1: pump1, 2: pump2, 3: pump3})
+pumpset = PumpSet({1: pump1, 2: pump2, 3: airpump})
 
 
 ## Host-facing helpers --------------------------------------------------------
@@ -223,6 +214,44 @@ def beep(ms=35):
 		return False
 
 
+
+def set_reverse(n, flag=True):
+	"""Reverse pump `n` in software, now and until it is set back.
+
+	This used to be a wiring-time setting read from board.py, which meant a
+	board had to be reflashed to change it. It is a runtime property instead:
+	on a DCMotor the forward and reverse pins trade places, and on the DFR0523
+	-- which has one PPM pin and no pair to swap -- the forward and reverse
+	pulse bands trade places. Both are the same thing from the pump's side:
+	fwd() still means fwd(), it just turns the head the other way.
+
+	The pump is stopped first. Reversing a loaded head mid-run slams the
+	bridge, which is what DEEP_GAP_MS used to guard against.
+	"""
+	pump = pumpset.get(n)
+	if pump is None:
+		return None
+	pump.stop()
+	m = pump.motor
+	if hasattr(m, "invert"):                      ## DFR0523 / DFR0523PIO
+		m.invert = bool(flag)
+	else:                                         ## DCMotor
+		want = bool(flag)
+		if getattr(m, "reversed_", False) != want:
+			m.fwdpin, m.revpin = m.revpin, m.fwdpin
+			m.pin_no["fwd"], m.pin_no["rev"] = m.pin_no["rev"], m.pin_no["fwd"]
+		m.reversed_ = want
+	return is_reversed(n)
+
+
+def is_reversed(n):
+	"""True when pump `n` is running reversed."""
+	pump = pumpset.get(n)
+	if pump is None:
+		return None
+	m = pump.motor
+	return bool(getattr(m, "invert", False) or getattr(m, "reversed_", False))
+
 def set_fast_speed(speed):
 	"""Fast-mode speed for BOTH pumps. Per-pump: pump1.set_fast_speed(x)."""
 	return pumpset.set_fast_speed(speed)
@@ -249,12 +278,10 @@ def motor(n):
 
 
 ## End -> Indicate end of circuit creation
-print("2ch_peristat_kitroniks_vx_shield : pump1, pump2, pump3, pumpset ready")
-if _reverse:
-	print("  reversed by board.py pump_reverse: {}".format(_reverse))
+print("2ch_peristat_kitroniks_vx_shield : pump1, pump2, airpump, pumpset ready")
 print("  pump1/2 kitronik : fast {}  slow {}-{}  duty {}s/{}s".format(
 		FAST_SPEED, SLOW_MIN, SLOW_MAX, PULSE_ON_S, PULSE_OFF_S))
 print("  buzzer  : {}".format("GP{}".format(BUZZER_PIN) if buzzer else "not fitted"))
-print("  pump3   dfr0523  : fast {}  slow {}-{} continuous @ {} kick {}/{}ms".format(
+print("  airpump dfr0523  : fast {}  slow {}-{} continuous @ {} kick {}/{}ms".format(
 		DFR_FAST_SPEED, DFR_SLOW_MIN, DFR_SLOW_MAX, DFR_SLOW_START,
 		DFR_KICK_SPEED, DFR_KICK_MS))

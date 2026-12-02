@@ -12,7 +12,7 @@
 ##   pump3, pump4  -- board2  (left header, GP11-GP15)
 ##   pump5, pump6  -- board3  (right header, near USB)
 ##   pump7, pump8  -- board4  (right header, below board3)
-##   pump9         -- DFR0523 on GP28, PIO PPM
+##   airpump       -- DFR0523 aerator, pump number 9, on GP28, PIO PPM
 ##
 ## PIN BUDGET -- read before changing anything here.
 ##
@@ -106,7 +106,7 @@ except NameError:
 ## NameError on a cold boot. The DFR0523 holds a PIO state machine, so the
 ## previous build must give it back before a new StateMachine(0, ...) is made.
 try:
-	pump9.motor.deinit()
+	airpump.motor.deinit()
 except (NameError, AttributeError):
 	pass
 except Exception as e:
@@ -114,33 +114,17 @@ except Exception as e:
 
 _saved = _read_state_file()
 
-## Per-board direction. A board whose tubing runs the other way lists those
-## pumps in its own board.py -- e.g. `pump_reverse = (1, 2)` -- and their
-## forward/reverse pins are swapped here (for the DFR0523, its PPM bands are
-## inverted instead). board.py lives only on that board, so other boards
-## running this circuit are unaffected, and it survives reboots: the pumps
-## always drive "forward", direction is not a runtime setting.
-try:
-	import board as _board_cfg
-	_reverse = tuple(getattr(_board_cfg, "pump_reverse", ()) or ())
-except ImportError:
-	_reverse = ()
-
+## Pump direction is a RUNTIME property on every rig -- set_reverse(n) below.
+## It used to be read from board.py at construction time, which meant a
+## reflash to change which way a head turned.
 
 buzzer = DumbBeacon(pins["buzzer"])
 
 
 def _board(key, n_a, n_b):
-	"""One DRV8833. n_a / n_b are the pump numbers on its A and B channels, so
-	board.py's pump_reverse can swap that channel's pin pair."""
+	"""One DRV8833. n_a / n_b are the pump numbers on its A and B channels."""
 	p = pins[key]
-	a1, a2 = p["ain1"], p["ain2"]
-	b1, b2 = p["bin1"], p["bin2"]
-	if n_a in _reverse:
-		a1, a2 = a2, a1
-	if n_b in _reverse:
-		b1, b2 = b2, b1
-	return DRV8833(a1, a2, b1, b2, p["slp"])
+	return DRV8833(p["ain1"], p["ain2"], p["bin1"], p["bin2"], p["slp"])
 
 
 ## Boards and motors stay local. They are never bound at module level: they live
@@ -201,9 +185,9 @@ pump8 = _pumps[8]
 ## is one PPM output and draws nothing on its own, and keeping it means the pump
 ## numbering never shifts between boots -- host code can count on pump9 being
 ## the DFR0523 on every rig.
-pump9 = make_dfr_pump(DFR_PIN, n=9, sm_id=DFR_SM_ID,
-						invert=(9 in _reverse), restore=_saved.get(9))
-_pumps[9] = pump9
+airpump = make_dfr_pump(DFR_PIN, n=9, sm_id=DFR_SM_ID,
+						restore=_saved.get(9))
+_pumps[9] = airpump
 
 pumpset = PumpSet(_pumps)
 
@@ -268,6 +252,44 @@ def beep(ms=35):
 		return False
 
 
+
+def set_reverse(n, flag=True):
+	"""Reverse pump `n` in software, now and until it is set back.
+
+	This used to be a wiring-time setting read from board.py, which meant a
+	board had to be reflashed to change it. It is a runtime property instead:
+	on a DCMotor the forward and reverse pins trade places, and on the DFR0523
+	-- which has one PPM pin and no pair to swap -- the forward and reverse
+	pulse bands trade places. Both are the same thing from the pump's side:
+	fwd() still means fwd(), it just turns the head the other way.
+
+	The pump is stopped first. Reversing a loaded head mid-run slams the
+	bridge, which is what DEEP_GAP_MS used to guard against.
+	"""
+	pump = pumpset.get(n)
+	if pump is None:
+		return None
+	pump.stop()
+	m = pump.motor
+	if hasattr(m, "invert"):                      ## DFR0523 / DFR0523PIO
+		m.invert = bool(flag)
+	else:                                         ## DCMotor
+		want = bool(flag)
+		if getattr(m, "reversed_", False) != want:
+			m.fwdpin, m.revpin = m.revpin, m.fwdpin
+			m.pin_no["fwd"], m.pin_no["rev"] = m.pin_no["rev"], m.pin_no["fwd"]
+		m.reversed_ = want
+	return is_reversed(n)
+
+
+def is_reversed(n):
+	"""True when pump `n` is running reversed."""
+	pump = pumpset.get(n)
+	if pump is None:
+		return None
+	m = pump.motor
+	return bool(getattr(m, "invert", False) or getattr(m, "reversed_", False))
+
 def set_fast_speed(speed):
 	"""Fast-mode speed for every DRV8833 pump, 0.0 - 1.0."""
 	return pumpset.set_fast_speed(speed)
@@ -302,9 +324,8 @@ print("  fast {}  band {}-{}  start {}  duty {}s/{}s  no kick  pwm 10 Hz".format
 		FAST_SPEED, SLOW_MIN, SLOW_MAX, SLOW_START, PULSE_ON_S, PULSE_OFF_S))
 print("  boards 1-4 on GP6-15 / GP16-21,26-27   nSLEEP 10,11,5,22   buzzer GP{}".format(
 		pins["buzzer"]))
-print("  dfr0523 GP{} (PIO sm{}) as pump{}".format(DFR_PIN, DFR_SM_ID, 9))
-if _reverse:
-	print("  reversed by board.py pump_reverse: {}".format(_reverse))
+print("  airpump dfr0523 GP{} (PIO sm{}) as pump number {}".format(
+		DFR_PIN, DFR_SM_ID, 9))
 if PUMP_ROUTE:
 	print("  PATCHED: {} -- two heads per bridge, A channels dead".format(
 			", ".join("pump{}->pump{}".format(a, b) for a, b in sorted(PUMP_ROUTE.items()))))
