@@ -1,8 +1,8 @@
 ## 2ch_peristat_kitroniks_vx_shield
 ##
 ## Three peristaltic pumps driven by the Pimoroni RGB keypad through the host:
-##   pump1, pump2 -- Kitronik Compact Motor Driver shield (GP2/3, GP6/7)
-##   airpump      -- DFRobot DFR0523 aerator, PPM on GP1, own 5-6 V supply
+##   pump1_2ch, pump2_2ch -- Kitronik Compact Motor Driver shield (GP2/3, GP6/7)
+##   airpump_2ch  -- DFRobot DFR0523 aerator, PPM on GP1, own 5-6 V supply
 ##                   (pump number 3 in the set; the NAME is what host code uses)
 ##
 ##   FAST  mode : continuous run at fast_speed (default 0.5). All pumps.
@@ -14,10 +14,10 @@
 ##
 ## Both pumps and the limits are retunable at runtime from the host:
 ##
-##   pump1.fast_on()             pump1.toggle_pulse()
-##   pump1.set_fast_speed(0.6)   pump1.set_slow_limits(0.05, 0.25)
-##   pump1.set_pulse_duty(5, 55) pump1.set_percent(40)
-##   pump1.state()               pumpset.state()
+##   pump1_2ch.fast_on()             pump1_2ch.toggle_pulse()
+##   pump1_2ch.set_fast_speed(0.6)   pump1_2ch.set_slow_limits(0.05, 0.25)
+##   pump1_2ch.set_pulse_duty(5, 55) pump1_2ch.set_percent(40)
+##   pump1_2ch.state()               pumpset.state()
 ##
 ## Keypad wire lines are applied directly, so the host can forward whatever the
 ## keypad queued without translating anything:
@@ -39,21 +39,28 @@ from pico_firmware.actuators.peristaltic import PeristalticPump, PumpSet
 ## https://resources.kitronik.co.uk/pdf/5331-compact-motor-driver-raspberry-pi-pico-datasheet.pdf
 ## pump3 is a DFRobot DFR0523 on its own 5-6 V supply: one PPM signal pin, with
 ## the supply ground tied back to Pico GND.
-pins = {"m1": {"fwd": 2, "rev": 3},
+## EVERY pin this circuit touches is declared here and nowhere else. "buzzer"
+## is None because the Kitronik shield covers the header and none was wired --
+## set it to a free GPIO (GP4, GP5, GP8-GP22, GP27, GP28 are unused here) and
+## the buzzer appears, no other edit needed.
+pins = {"buzzer": None,
+		"airpump": {"ppm": 1},
+		"m1": {"fwd": 2, "rev": 3},
 		"m2": {"fwd": 6, "rev": 7},
-		"m3": {"ppm": 1},
 		"potentiometer": 26}
 
-## DFR0523 aeration pump, pump3. Named here so all three rigs read the same.
-DFR_PIN = pins["m3"]["ppm"]
-DFR_SM_ID = 0              ## PIO state machine
+## RIG tags every pump name on this board. Several Picos with different pump
+## counts get plugged into one host and their pumps pooled into a single set,
+## so a bare `pump1` would collide three ways. The module-level names carry the
+## rig instead -- pump1_2ch, airpump_2ch -- and those are what
+## Handshake.obj_list() shows the host. The NUMBERS in pumpset are unchanged,
+## because the wire protocol addresses pumps by number on one board at a time.
+RIG = "2ch"
 
-## This board has NO buzzer fitted -- the Kitronik shield covers the header and
-## none was wired. beep() returns False rather than raising, so host code that
-## blips on every keypress runs unchanged here. To add one, set BUZZER_PIN to a
-## free GPIO (GP4, GP5, GP8-GP22, GP27 and GP28 are all unused on this board)
-## and wire it to that pin and a GND.
-BUZZER_PIN = None
+DFR_SM_ID = 0              ## PIO state machine index -- not a pin
+
+## beep() returns False rather than raising when no buzzer is fitted, so host
+## code that blips on every keypress runs unchanged on this board.
 
 ## Every channel here is independently wired, so nothing is aliased. Kept so
 ## host code can call routes() / pumps() against any rig unchanged -- see the
@@ -100,7 +107,7 @@ except NameError:
 ## NameError on a cold boot. The DFR0523 holds a PIO state machine, so the
 ## previous build must give it back before a new StateMachine(0, ...) is made.
 try:
-	airpump.motor.deinit()
+	airpump_2ch.motor.deinit()
 except (NameError, AttributeError):
 	pass
 except Exception as e:
@@ -111,7 +118,7 @@ _saved = _read_state_file()
 
 
 from pico_firmware.actuators.dumbbeacon import DumbBeacon
-buzzer = None if BUZZER_PIN is None else DumbBeacon(BUZZER_PIN)
+buzzer = None if pins["buzzer"] is None else DumbBeacon(pins["buzzer"])
 
 
 ## Device initalization
@@ -120,7 +127,7 @@ buzzer = None if BUZZER_PIN is None else DumbBeacon(BUZZER_PIN)
 ## Handshake.obj_list() -- the host sees pumps, not half-owned H-bridges, and
 ## nobody can drive a motor behind its pump's back and desync pump.state().
 ## They are still reachable for debugging as an attribute chain:
-##     pump1.motor.fwd(0.9)      pump1.motor.release()
+##     pump1_2ch.motor.fwd(0.9)      pump1_2ch.motor.release()
 ## Pump direction is a RUNTIME property on every rig -- set_reverse(n) below.
 ## It used to be read from board.py at construction time, which meant a
 ## reflash to change which way a head turned.
@@ -131,16 +138,16 @@ def _motor(n, key):
 	return DCMotor(fwd, rev)
 
 
-pump1 = PeristalticPump(_motor(1, "m1"),
-						name="pump1",
+pump1_2ch = PeristalticPump(_motor(1, "m1"),
+						name="pump1_" + RIG,
 						fast_speed=FAST_SPEED,
 						slow_min=SLOW_MIN, slow_max=SLOW_MAX,
 						pulse_on_s=PULSE_ON_S, pulse_off_s=PULSE_OFF_S,
 						slow_speed=SLOW_START,
 						restore=_saved.get(1))
 
-pump2 = PeristalticPump(_motor(2, "m2"),
-						name="pump2",
+pump2_2ch = PeristalticPump(_motor(2, "m2"),
+						name="pump2_" + RIG,
 						fast_speed=FAST_SPEED,
 						slow_min=SLOW_MIN, slow_max=SLOW_MAX,
 						pulse_on_s=PULSE_ON_S, pulse_off_s=PULSE_OFF_S,
@@ -152,10 +159,11 @@ pump2 = PeristalticPump(_motor(2, "m2"),
 ## makes, so one definition and one envelope serve both boards. The P3_* block
 ## above is kept only as an override hook; the defaults now live in dfrpump.py
 ## and are the 13 Aug values, which are above the head's torque floor.
-airpump = make_dfr_pump(DFR_PIN, n=3, sm_id=DFR_SM_ID,
+airpump_2ch = make_dfr_pump(pins["airpump"]["ppm"], n=3,
+						name="airpump_" + RIG, sm_id=DFR_SM_ID,
 						restore=_saved.get(3))
 
-pumpset = PumpSet({1: pump1, 2: pump2, 3: airpump})
+pumpset = PumpSet({1: pump1_2ch, 2: pump2_2ch, 3: airpump_2ch})
 
 
 ## Host-facing helpers --------------------------------------------------------
@@ -278,10 +286,11 @@ def motor(n):
 
 
 ## End -> Indicate end of circuit creation
-print("2ch_peristat_kitroniks_vx_shield : pump1, pump2, airpump, pumpset ready")
+print("2ch_peristat_kitroniks_vx_shield : pump1_2ch, pump2_2ch, airpump_2ch, pumpset ready")
 print("  pump1/2 kitronik : fast {}  slow {}-{}  duty {}s/{}s".format(
 		FAST_SPEED, SLOW_MIN, SLOW_MAX, PULSE_ON_S, PULSE_OFF_S))
-print("  buzzer  : {}".format("GP{}".format(BUZZER_PIN) if buzzer else "not fitted"))
+print("  buzzer  : {}".format(
+		"GP{}".format(pins["buzzer"]) if buzzer else "not fitted"))
 print("  airpump dfr0523  : fast {}  slow {}-{} continuous @ {} kick {}/{}ms".format(
 		DFR_FAST_SPEED, DFR_SLOW_MIN, DFR_SLOW_MAX, DFR_SLOW_START,
 		DFR_KICK_SPEED, DFR_KICK_MS))

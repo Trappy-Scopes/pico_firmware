@@ -4,9 +4,9 @@
 ## DFR0523 on GP22. Same stack and same host API as 8ch_drv8833_pumpctrl.py,
 ## on a smaller board with a completely different pin map.
 ##
-##   pump1, pump2  -- board1  (left header, GP2-GP7)
-##   pump3, pump4  -- board2  (left header, GP10-GP14)
-##   airpump       -- DFR0523 aerator, pump number 5, on GP22
+##   pump1_4ch, pump2_4ch  -- board1  (left header, GP2-GP7)
+##   pump3_4ch, pump4_4ch  -- board2  (left header, GP10-GP14)
+##   airpump_4ch   -- DFR0523 aerator, pump number 5, on GP22
 ##
 ## These are ORDINARY peristaltic pumps: fast mode and pulsed slow mode. No
 ## cleaning mode, no deep clean, no interlocks.
@@ -43,13 +43,22 @@ from pico_firmware.actuators.peristaltic import PeristalticPump, PumpSet, _read_
 from pico_firmware.actuators.dfrpump import make_dfr_pump
 from pico_firmware.actuators.dumbbeacon import DumbBeacon
 
+## EVERY pin this circuit touches is declared here and nowhere else.
 pins = {"buzzer": 16,
+		"airpump": {"ppm": 22},
 		"board1": {"ain1":  2, "ain2":  3, "bin1":  5, "bin2":  4, "slp":  7},
 		"board2": {"ain1": 10, "ain2": 11, "bin1": 13, "bin2": 12, "slp": 14}}
 
-## DFR0523 aeration pump. Set DFR_PIN to None to leave it out.
-DFR_PIN = 22
-DFR_SM_ID = 0              ## PIO state machine. DumbBeacon uses none, so 0 is free.
+## RIG tags every pump name on this board. Several Picos with different pump
+## counts get plugged into one host and their pumps pooled into a single set,
+## so a bare `pump1` would collide three ways. The module-level names carry the
+## rig instead -- pump1_4ch, airpump_4ch -- and those are what
+## Handshake.obj_list() shows the host. The NUMBERS in pumpset are unchanged,
+## because the wire protocol addresses pumps by number on one board at a time.
+RIG = "4ch"
+
+DFR_SM_ID = 0              ## PIO state machine index -- not a pin.
+                           ## DumbBeacon uses none, so 0 is free.
 
 ## Operating envelope for the four DRV8833 pumps -- edit here for a different
 ## default, or call the set_* functions at runtime. The DFR0523 carries its own
@@ -87,7 +96,7 @@ except NameError:
 ## NameError on a cold boot. The DFR0523 holds a PIO state machine, so the
 ## previous build must give it back before a new StateMachine(0, ...) is made.
 try:
-	airpump.motor.deinit()
+	airpump_4ch.motor.deinit()
 except (NameError, AttributeError):
 	pass
 except Exception as e:
@@ -112,7 +121,7 @@ def _board(key, n_a, n_b):
 ## as pump.motor, which keeps them out of Handshake.obj_list() so the host sees
 ## pumps rather than half-owned H-bridges and nobody can drive a motor behind
 ## its pump's back and desync pump.state(). Still reachable for bench work as
-## pump1.motor.fwd(0.9) / pump1.motor.release().
+## pump1_4ch.motor.fwd(0.9) / pump1_4ch.motor.release().
 _board1 = _board("board1", 1, 2)
 _board2 = _board("board2", 3, 4)
 
@@ -121,7 +130,7 @@ _motors = {1: _board1.motors[0], 2: _board1.motors[1],
 
 
 def _build(n):
-	pump = PeristalticPump(_motors[n], name="pump{}".format(n),
+	pump = PeristalticPump(_motors[n], name="pump{}_{}".format(n, RIG),
 							fast_speed=FAST_SPEED,
 							slow_min=SLOW_MIN, slow_max=SLOW_MAX,
 							pulse_on_s=PULSE_ON_S, pulse_off_s=PULSE_OFF_S,
@@ -140,10 +149,10 @@ for _n in sorted(_motors):
 for _src, _dst in PUMP_ROUTE.items():
 	_pumps[_src] = _pumps[_dst]
 
-pump1 = _pumps[1]
-pump2 = _pumps[2]
-pump3 = _pumps[3]
-pump4 = _pumps[4]
+pump1_4ch = _pumps[1]
+pump2_4ch = _pumps[2]
+pump3_4ch = _pumps[3]
+pump4_4ch = _pumps[4]
 
 ## The DFR0523 is built by actuators/dfrpump.py, the same call the 8-channel rig
 ## and the Kitronik rig make, so all three run one definition and one envelope.
@@ -152,9 +161,10 @@ pump4 = _pumps[4]
 ## is one PPM output and draws nothing on its own, and keeping it means the pump
 ## numbering never shifts between boots -- host code can count on pump5 being
 ## the DFR0523 on every rig.
-airpump = make_dfr_pump(DFR_PIN, n=5, sm_id=DFR_SM_ID,
+airpump_4ch = make_dfr_pump(pins["airpump"]["ppm"], n=5,
+						name="airpump_" + RIG, sm_id=DFR_SM_ID,
 						restore=_saved.get(5))
-_pumps[5] = airpump
+_pumps[5] = airpump_4ch
 
 pumpset = PumpSet(_pumps)
 
@@ -282,10 +292,11 @@ def motor(n):
 
 
 ## End -> Indicate end of circuit creation
-print("4ch_drv8833_pumpctrl : {} channels, pumpset ready".format(len(pumps())))
+print("4ch_drv8833_pumpctrl : {} channels as pumpN_{}, pumpset ready".format(
+		len(pumps()), RIG))
 print("  fast {}  band {}-{}  start {}  duty {}s/{}s  no kick  pwm 10 Hz".format(
 		FAST_SPEED, SLOW_MIN, SLOW_MAX, SLOW_START, PULSE_ON_S, PULSE_OFF_S))
 print("  board1 GP2-5 slp GP7   board2 GP10-13 slp GP14   buzzer GP{}".format(
 		pins["buzzer"]))
 print("  airpump dfr0523 GP{} (PIO sm{}) as pump number {}".format(
-		DFR_PIN, DFR_SM_ID, 5))
+		pins["airpump"]["ppm"], DFR_SM_ID, 5))
