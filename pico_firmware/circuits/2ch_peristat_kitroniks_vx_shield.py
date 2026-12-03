@@ -39,11 +39,11 @@ from pico_firmware.actuators.peristaltic import PeristalticPump, PumpSet
 ## https://resources.kitronik.co.uk/pdf/5331-compact-motor-driver-raspberry-pi-pico-datasheet.pdf
 ## pump3 is a DFRobot DFR0523 on its own 5-6 V supply: one PPM signal pin, with
 ## the supply ground tied back to Pico GND.
-## EVERY pin this circuit touches is declared here and nowhere else. "buzzer"
-## is None because the Kitronik shield covers the header and none was wired --
-## set it to a free GPIO (GP4, GP5, GP8-GP22, GP27, GP28 are unused here) and
-## the buzzer appears, no other edit needed.
-pins = {"buzzer": None,
+## EVERY pin this circuit touches is declared here and nowhere else.
+## The buzzer is on GP27 (header pin 32), with AGND on pin 33 next to it.
+## GP26 is already the potentiometer (ADC0), so this takes ADC1 and leaves
+## ADC2 (GP28) free.
+pins = {"buzzer": 27,
 		"airpump": {"ppm": 1},
 		"m1": {"fwd": 2, "rev": 3},
 		"m2": {"fwd": 6, "rev": 7},
