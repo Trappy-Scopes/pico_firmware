@@ -18,7 +18,7 @@
 ##   board2  AIN1 GP10 5A   AIN2 GP11 5B   BIN1 GP13 6B   BIN2 GP12 6A
 ##   nSLEEP  board1 GP7 (pin 10), board2 GP14 (pin 19)
 ##   DFR0523 D  GP22 (pin 29), GND on pin 28 right below it
-##   buzzer     GP16 (pin 21), bottom of the right header
+##   buzzer     GP17 (pin 22), with GND on pin 23 right below it
 ##
 ## Four motors take PWM slices 1, 2, 5 and 6, so slices 0, 3, 4 and 7 are free
 ## -- unlike the 8-channel board, which has none. GP22 was chosen over the
@@ -44,7 +44,7 @@ from pico_firmware.actuators.dfrpump import make_dfr_pump
 from pico_firmware.actuators.dumbbeacon import DumbBeacon
 
 ## EVERY pin this circuit touches is declared here and nowhere else.
-pins = {"buzzer": 16,
+pins = {"buzzer": 17,
 		"airpump": {"ppm": 22},
 		"board1": {"ain1":  2, "ain2":  3, "bin1":  5, "bin2":  4, "slp":  7},
 		"board2": {"ain1": 10, "ain2": 11, "bin1": 13, "bin2": 12, "slp": 14}}
