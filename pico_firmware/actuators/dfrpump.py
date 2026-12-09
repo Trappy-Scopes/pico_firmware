@@ -53,9 +53,9 @@ def make_dfr_driver(pin, sm_id=0, use_pio=True, **kw):
 
 
 def make_dfr_pump(pin, n=3, name="airpump", sm_id=0, use_pio=True,
-					restore=None, invert=False,
+					restore=None, head="dfrobot-dfr0523",
 					fast_speed=DFR_FAST_SPEED,
-					slow_min=DFR_SLOW_MIN, slow_max=DFR_SLOW_MAX,
+					limits=(DFR_SLOW_MIN, DFR_SLOW_MAX),
 					slow_speed=DFR_SLOW_START,
 					kick_speed=DFR_KICK_SPEED, kick_ms=DFR_KICK_MS,
 					continuous=True):
@@ -64,16 +64,19 @@ def make_dfr_pump(pin, n=3, name="airpump", sm_id=0, use_pio=True,
 	continuous=True by default: this head is meant to trickle, not to be
 	stop/start dosed, so its slow mode runs steadily instead of duty-cycling.
 
-	invert=True swaps the PPM forward and reverse bands. That is how reverse
-	reaches a DFR0523 -- it has one PPM pin and no pair to swap, unlike a
-	DCMotor. The circuits' set_reverse() flips this at runtime.
+	Direction is pump state (pump.set_direction(-1)); the driver's own rev()
+	sends the reverse PPM band. The `invert` knob of the driver is left False.
+	9 Dec 2026: limits instead of slow_min/slow_max, info for the host.
+	AI Generated (Claude).
 	"""
-	pump = PeristalticPump(make_dfr_driver(pin, sm_id=sm_id, use_pio=use_pio,
-											invert=invert),
+	lo, hi = limits
+	span = hi - lo
+	level = 0.0 if span <= 0 else (float(slow_speed) - lo) / span
+	return PeristalticPump(make_dfr_driver(pin, sm_id=sm_id, use_pio=use_pio),
 							name=name or "pump{}".format(n),
-							fast_speed=fast_speed,
-							slow_min=slow_min, slow_max=slow_max,
-							continuous=continuous, slow_speed=slow_speed,
+							limits=limits, fast_speed=fast_speed,
+							continuous=continuous, level=level,
+							kick_speed=kick_speed, kick_ms=kick_ms,
+							info={"driver": "dfr0523", "head": head,
+									"role": "air", "pin": pin},
 							restore=restore)
-	pump.set_kick(kick_speed, kick_ms)
-	return pump

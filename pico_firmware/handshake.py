@@ -20,8 +20,10 @@ class Handshake:
             all_ = globals()
         else:
             all_ = globals_
-        objects = [obj for obj in all_ \
-                   if  "object" in str(all_[obj]) or "Pin" in str(all_[obj])]
+        ## Underscore names are the circuit's private build state (_motors,
+        ## _board1, ...) and are not mounted on the host. 9 Dec 2026.
+        objects = [obj for obj in all_ if not obj.startswith("_") and \
+                   ("object" in str(all_[obj]) or "Pin" in str(all_[obj]))]
         exclusion_list = ['__thonny_helper', "Pin", "power"]
         for obj in exclusion_list:
             if obj in objects:
