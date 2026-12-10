@@ -31,7 +31,10 @@ pins = {"buzzer": 27,
 ## RIG tags every pump name on this board (pump1_2ch, airpump_2ch).
 RIG = "2ch"
 
-## Pump head fitted on each channel -- vendor-model. Set before calibrating.
+## Default pump head for this circuit. The head a board actually has goes in
+## that board's board.py -- pump_heads = "vendor-model" (all channels) or
+## {1: "...", 2: "..."} -- see pumprig.board_heads(). Part of each pump's
+## identity on the host (shelf + calibration), so set it before calibrating.
 HEAD = "unknown"
 
 ## Default safety band, used until the host sets its own.

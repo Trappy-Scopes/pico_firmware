@@ -189,6 +189,22 @@ def test_circuits_build():
         assert g2["pumpset"][2].direction() == -1 and g2["pumpset"][2].percent() == 70
 
 
+def test_board_py_declares_heads():
+    import types
+    for heads, want in (("wellman-a", {1: "wellman-a", 2: "wellman-a"}),
+                        ({2: "other-b"}, {1: "unknown", 2: "other-b"})):
+        sys.modules["board"] = types.SimpleNamespace(name="t", pump_heads=heads)
+        try:
+            if os.path.exists("pumpstate.txt"):
+                os.remove("pumpstate.txt")
+            info = _run_circuit("2ch_peristat_kitroniks_vx_shield")["pumpset"].info()
+        finally:
+            del sys.modules["board"]
+        got = dict((n, info["pumps"][n]["head"]) for n in (1, 2))
+        assert got == want, got
+        assert info["pumps"][3]["head"] == "dfrobot-dfr0523"   ## air pump keeps its own
+
+
 def test_handshake_skips_private():
     import types
     sys.modules["board"] = types.SimpleNamespace(name="t", circuit_id="c")

@@ -60,6 +60,36 @@ def _motor(spec, pins, boards):
 	raise ValueError("pumprig: unknown driver {!r}".format(drv))
 
 
+def board_heads(pumps, heads=None):
+	"""The heads THIS board has fitted, from board.py, over the circuit's
+	defaults. The circuit file is shared by every board of its kind; which
+	head sits on which channel belongs to the board, so it lives in board.py
+	(which a wipe keeps, and configure board edits):
+
+	    pump_heads = "wellman-xyz"                    ## every peristaltic channel
+	    pump_heads = {1: "wellman-xyz", 4: "other"}   ## per pump number
+
+	The air pump (dfr0523) keeps its own head. Returns a new pumps dict.
+	10 Dec 2026, AI Generated (Claude)."""
+	if heads is None:
+		try:
+			import board as _board
+			heads = getattr(_board, "pump_heads", None)
+		except ImportError:
+			heads = None
+	if not heads:
+		return pumps
+	out = {}
+	for n, spec in pumps.items():
+		spec = dict(spec)
+		if spec.get("driver") != "dfr0523":
+			head = heads.get(n) if isinstance(heads, dict) else heads
+			if head:
+				spec["head"] = str(head)
+		out[n] = spec
+	return out
+
+
 def build(g, rig, circuit, pins, pumps, limits=LIMITS):
 	"""Build the board and bind its names into `g` (the circuit's globals()).
 
@@ -71,6 +101,7 @@ def build(g, rig, circuit, pins, pumps, limits=LIMITS):
 	Returns the PumpSet.
 	"""
 	_retire(g)
+	pumps = board_heads(pumps)
 	saved = _read_state_file()
 	boards = {}
 	built = {}
