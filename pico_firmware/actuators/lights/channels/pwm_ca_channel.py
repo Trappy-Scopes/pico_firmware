@@ -8,7 +8,8 @@ class PwmCAchannel:
 
         self.pin_no = pin_no
         self.freq = int(30*1e5)
-        self.pin = PWM(Pin(pin_no), freq=self.freq)
+        self.pin = PWM(Pin(pin_no))
+        self.pin.freq(self.freq)  # set after construction: PWM(pin, freq=) needs MicroPython >= 1.21
         self.duty = int(2**16 - 1)
 
         self.llimit = 0
